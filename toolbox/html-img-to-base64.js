@@ -3,7 +3,13 @@ const path = require('path');
 
 // ================== 配置项 ==================
 const TARGET_DIR = './'; // 你的 HTML 文件所在的目录（当前目录）
+const OUTPUT_MODE = 'new-file'; // 'overwrite' 修改原文件，'new-file' 生成新文件
+const OUTPUT_SUFFIX = '.converted'; // OUTPUT_MODE 为 'new-file' 时添加到文件名中的后缀
 // ============================================
+
+if (!['overwrite', 'new-file'].includes(OUTPUT_MODE)) {
+  throw new Error(`无效的输出模式: ${OUTPUT_MODE}`);
+}
 
 // 获取图片对应的 Mime-Type
 function getMimeType(filePath) {
@@ -17,6 +23,49 @@ function getMimeType(filePath) {
     '.svg': 'image/svg+xml'
   };
   return mimeTypes[ext] || 'image/jpeg';
+}
+
+// 确保内容包含 HTML5 文档结构、字符集和 viewport 声明
+function ensureHtml5Document(content) {
+  const hasHtml = /<html\b[^>]*>/i.test(content);
+  const hasHead = /<head\b[^>]*>/i.test(content);
+  const hasBody = /<body\b[^>]*>/i.test(content);
+
+  if (!hasHtml || !hasHead || !hasBody) {
+    const bodyContent = content.replace(/^\s*<!doctype\s+html\s*>/i, '').trim();
+    return `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body>${bodyContent}</body>
+</html>`;
+  }
+
+  let document = content;
+  if (!/<!doctype\s+html\s*>/i.test(document)) {
+    document = `<!DOCTYPE html>\n${document}`;
+  }
+
+  const headMatch = /<head\b[^>]*>/i.exec(document);
+  const headStart = headMatch.index + headMatch[0].length;
+  const headEndMatch = /<\/head\s*>/i.exec(document.slice(headStart));
+  const headEnd = headEndMatch ? headStart + headEndMatch.index : document.length;
+  const headContent = document.slice(headStart, headEnd);
+  const additions = [];
+
+  if (!/<meta\b[^>]*\bcharset\s*=/i.test(headContent)) {
+    additions.push('  <meta charset="UTF-8">');
+  }
+  if (!/<meta\b[^>]*\bname\s*=\s*(?:"viewport"|'viewport'|viewport(?=[\s/>]))/i.test(headContent)) {
+    additions.push('  <meta name="viewport" content="width=device-width, initial-scale=1.0">');
+  }
+
+  if (additions.length > 0) {
+    document = `${document.slice(0, headStart)}\n${additions.join('\n')}\n${document.slice(headStart)}`;
+  }
+  return document;
 }
 
 // 处理单个 HTML 文件
@@ -68,16 +117,22 @@ function processHtmlFile(htmlPath) {
     }
   });
 
-  if (matchCount > 0) {
-    fs.writeFileSync(htmlPath, updatedContent, 'utf8');
-    console.log(`💾 文件保存成功！共转换了 ${matchCount} 张图片。`);
+  const finalContent = ensureHtml5Document(updatedContent);
+  if (finalContent !== content) {
+    const outputPath = OUTPUT_MODE === 'new-file'
+      ? path.join(path.dirname(htmlPath), `${path.basename(htmlPath, path.extname(htmlPath))}${OUTPUT_SUFFIX}${path.extname(htmlPath)}`)
+      : htmlPath;
+    fs.writeFileSync(outputPath, finalContent, 'utf8');
+    console.log(`💾 文件保存成功: ${outputPath}（共转换了 ${matchCount} 张图片）。`);
   } else {
-    console.log(`ℹ️ 没有发现需要转换的本地图片。`);
+    console.log(`ℹ️ 文件无需修改（没有需要转换的图片或 HTML5 声明已完整）。`);
   }
 }
 
 // 递归遍历目录寻找 HTML 文件
-function traverseDirectory(dir) {
+// 代码优化：使用更高效的文件遍历方式，排除路径改成配置项
+function traverseDirectory(dir, excludeDirs = ['node_modules', '.git']) {
+  const excludeSet = new Set(excludeDirs.map(d => d.toLowerCase()));
   const files = fs.readdirSync(dir);
 
   files.forEach(file => {
@@ -86,10 +141,14 @@ function traverseDirectory(dir) {
 
     if (stat.isDirectory()) {
       // 如果是文件夹，继续递归（排除 node_modules）
-      if (file !== 'node_modules' && !file.startsWith('.')) {
-        traverseDirectory(fullPath);
+      if (!excludeSet.has(file.toLowerCase()) && !file.startsWith('.')) {
+        traverseDirectory(fullPath, excludeDirs);
       }
-    } else if (stat.isFile() && path.extname(file).toLowerCase() === '.html') {
+    } else if (
+      stat.isFile() &&
+      path.extname(file).toLowerCase() === '.html' &&
+      !(OUTPUT_MODE === 'new-file' && file.toLowerCase().endsWith(`${OUTPUT_SUFFIX.toLowerCase()}.html`))
+    ) {
       // 如果是 HTML 文件，开始处理
       processHtmlFile(fullPath);
     }
